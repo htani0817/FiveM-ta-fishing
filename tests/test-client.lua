@@ -83,16 +83,21 @@ end })
 local inv = { fishing_rod = 1, fishing_bait = 5 }
 local money = { cash = 0, bank = 0 }
 local player = { PlayerData = { source = 1, citizenid = 'CID1', charinfo = { firstname = '太郎', lastname = '釣田' } } }
-local shopOpened, targetOpts, alerts = nil, nil, {}
+local targetOpts, alerts = nil, {}
 exports = {
-  qbx_core = { GetPlayer = function() return player end, AddMoney = function(_, s, k, a) money[k] = money[k] + a return true end },
+  qbx_core = { GetPlayer = function() return player end, AddMoney = function(_, s, k, a) money[k] = money[k] + a return true end,
+    RemoveMoney = function(_, s, k, a) if money[k] < a then return false end money[k] = money[k] - a return true end },
   ox_inventory = {
-    Search = function(_, s, m, item) return inv[item] or 0 end,
+    -- 本物と同じく、表を渡すと { [名前] = 数 }、1種類だけなら数を返す
+    Search = function(_, s, m, items)
+      if type(items) == 'string' then items = { items } end
+      local out = {}
+      for _, item in ipairs(items) do out[item] = inv[item] or 0 end
+      return #items == 1 and out[items[1]] or out
+    end,
     RemoveItem = function(_, s, item, n) if (inv[item] or 0) < n then return false end inv[item] = inv[item] - n return true end,
     AddItem = function(_, s, item, n) inv[item] = (inv[item] or 0) + n return true end,
     CanCarryItem = function() return true end,
-    RegisterShop = function() end,
-    openInventory = function(_, kind, data) shopOpened = data.type end,
   },
   ox_target = { addLocalEntity = function(_, e, o) targetOpts = o end, removeLocalEntity = function() targetOpts = nil end },
   okokNotify = { Alert = function(_, t, msg, time, kind) alerts[#alerts + 1] = { msg = msg, kind = kind } end },
@@ -109,13 +114,14 @@ function MySQL.prepare(_, p) db[p[1]] = { name = p[2], exp = p[3], level = p[4],
 
 -- ---- ox_lib（サーバーとクライアントを直結） ----
 local callbacks = {}
+local trips = 0 -- サーバーとの往復の回数
 local points = {}
 cache = { ped = 1 }
 lib = {
   waitFor = function(fn) local v = fn() assert(v, "waitFor") return v end,
   callback = {
     register = function(n, fn) callbacks[n] = fn end,
-    await = function(n, _, ...) return callbacks[n](1, ...) end,
+    await = function(n, _, ...) trips = trips + 1 return callbacks[n](1, ...) end,
   },
   requestModel = function() end, requestAnimDict = function() end,
   points = { new = function(p) points[#points + 1] = p end },
@@ -178,7 +184,7 @@ TriggerEvent('ta-fishing:useRod')
 ok(lastNui('guide') and lastNui('guide').state == 'ready', '竿を構えたガイド')
 run(1300)
 local g = lastNui('guide')
-ok(g and g.state == 'wait' and g.habitat == 'sea' and g.bait == 4, 'アタリ待ちのガイド（海・餌の残り）')
+ok(g and g.state == 'wait' and g.habitat == 'sea' and g.bait == 4 and g.baitLabel == '釣り餌', 'アタリ待ちのガイド（海・餌の残り）')
 ok(inv.fishing_bait == 4, '投げると餌が減る')
 run(Config.WaitMs.max + 500)
 local rm = lastNui('reel')
@@ -267,9 +273,11 @@ for _, f in ipairs(op.data.fish) do if f.item == 'fish_aji' then aji = f end end
 ok(aji and aji.count == 4 and aji.price > 0, '手持ちと相場')
 
 -- 1種類だけ数を指定して売る
+local t0 = trips
 local r1 = nuiCall('sell', { item = 'fish_aji', count = 1 })
+ok(trips - t0 == 1, '売るときのサーバーとの往復は1回')
 ok(r1 and r1.ok and r1.sold == 1 and inv.fish_aji == 3 and money.cash > 0, '1匹だけ売れる')
-ok(r1.data and r1.data.fish, '売ったあとのデータを返す')
+ok(r1.data and r1.data.fish and r1.data.imageBase, '売ったあとのデータを返す')
 -- 全部売る
 local r2 = nuiCall('sell', { all = true })
 ok(r2 and r2.ok and r2.sold == 5 and inv.fish_aji == 0 and inv.fish_saba == 0, '全部売れる')
@@ -277,8 +285,16 @@ local r3 = nuiCall('sell', { all = true })
 ok(r3 and not r3.ok and r3.reason, '魚が無いと売れない')
 
 -- 道具を買う
-nuiCall('openShop', {})
-ok(shopOpened == 'ta_fishing' and focus == false, '店を開くと画面を閉じる')
+money.bank, inv.fishing_bait = 1000, 0
+t0 = trips
+local b1 = nuiCall('buy', { item = 'fishing_bait', count = 20 })
+ok(trips - t0 == 1, '買うときのサーバーとの往復は1回')
+ok(b1 and b1.ok and inv.fishing_bait == 20 and money.bank == 200 and focus == true, '餌を20個買う・画面は開いたまま')
+ok(b1.data and b1.data.baits[1].count == 20 and b1.data.imageBase, '買ったあとのデータを返す')
+local b2 = nuiCall('buy', { item = 'fishing_bait', count = 20 })
+ok(b2 and not b2.ok and b2.reason:find('足りません') and inv.fishing_bait == 20, '残高が足りないと買えない')
+ok(nuiCall('buy', {}).ok == false, '空のデータでも落ちない')
+nuiCall('close', {})
 
 -- 閉じる
 CreateThread(targetOpts[1].onSelect)
@@ -302,6 +318,22 @@ TriggerEvent('ta-fishing:useRod')
 run(1300)
 commands.fishstats()
 ok(countNui(function(m) return m.action == 'open' end) == before, '釣りの最中は画面を開かない')
+xPressed = true
+run(500)
+
+-- 使った竿の名前をサーバーに渡す
+run(1000)
+inv.fishing_bait = 3
+TriggerEvent('ta-fishing:useRod', {}, { name = 'fishing_rod_glass', slot = 2 })
+run(1500)
+ok(lastAlert():find('釣り竿を持っていません') and inv.fishing_bait == 3, '持っていない竿では始まらない')
+inv.fishing_rod_glass = 1
+TriggerEvent('ta-fishing:useRod', {}, { name = 'fishing_rod_glass', slot = 2 })
+run(1500)
+ok(find(alerts, 'グラスロッドは釣りレベル5') and inv.fishing_bait == 3, 'レベルが足りない竿は理由を出す')
+TriggerEvent('ta-fishing:useRod', {}, { name = 'fishing_rod', slot = 1 })
+run(1500)
+ok(inv.fishing_bait == 2, 'スロットの情報から竿が分かる')
 xPressed = true
 run(500)
 

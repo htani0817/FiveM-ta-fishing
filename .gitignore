@@ -2,6 +2,8 @@
 node_modules/
 # Blender の自動バックアップ
 *.blend1
+# アイテム画像（install/get-images.js で配布元から取る）
+install/images/
 # OS・同期ソフトが作るファイル
 .DS_Store
 Thumbs.db

@@ -55,13 +55,18 @@ function setKeys(list) {
     }
 }
 
+// 同じ文字なら書き直さない（書くたびに画面の配置を計算し直すため）
+function setText(el, text) {
+    if (el.textContent !== text) el.textContent = text;
+}
+
 function setGuide({ title, meta, side, float, run }) {
     guide.el.classList.remove('hidden');
-    guide.title.textContent = title || '';
+    setText(guide.title, title || '');
     guide.title.classList.toggle('run', !!run);
-    guide.meta.textContent = meta || '';
+    setText(guide.meta, meta || '');
     guide.meta.classList.toggle('hidden', !meta);
-    guide.side.textContent = side || '';
+    setText(guide.side, side || '');
     guide.float.classList.toggle('bob', float === 'bob');
     guide.float.classList.toggle('sunk', float === 'sunk');
 }
@@ -77,7 +82,7 @@ function showWait(msg) {
         setGuide({ title: '竿を構えている', float: 'none' });
     } else {
         const where = msg.habitat === 'fresh' ? '淡水' : '海';
-        setGuide({ title: 'アタリを待っている', meta: `${where}・餌 残り ${fmt(msg.bait)}`, float: 'bob' });
+        setGuide({ title: 'アタリを待っている', meta: `${where}・${msg.baitLabel || '餌'} 残り ${fmt(msg.bait)}`, float: 'bob' });
     }
     setKeys([STOP_KEY]);
 }
@@ -118,7 +123,15 @@ function hideGuide() {
 
 // ================== 糸の張り ==================
 
-let reel = null;     // { s, dist, title, started }
+const gauge = {
+    el: $('gauge'),
+    fill: $('gauge-fill'),
+    value: $('gauge-value'),
+    pull: $('pull-fill'),
+    pullValue: $('pull-value'),
+};
+
+let reel = null;     // { s, dist, title, started, phase }
 let reelDown = false;
 let raf = null;
 
@@ -134,6 +147,7 @@ function startReel(msg) {
         dist: Number(msg.distance) || 10,
         title: msg.strong ? '大物がかかった' : 'かかった',
         started: performance.now(),
+        phase: null, // ガイドに出している魚の様子
     };
     reelDown = false;
     setKeys([['左クリック', '押している間 巻く'], STOP_KEY]);
@@ -164,18 +178,22 @@ function stopReel() {
     reel = null;
 }
 
+// アタリの間、毎フレーム呼ばれる。動く棒のほかは、変わったところだけ書き換える
 function renderReel() {
     const s = reel.s;
-    const p = s.p;
-    const gauge = $('gauge');
-    $('gauge-fill').style.transform = `scaleX(${s.tension / 100})`;
-    $('gauge-value').textContent = Math.round(s.tension);
-    gauge.classList.toggle('danger', s.tension >= p.dangerFrom);
-    gauge.classList.toggle('run', s.phase === 'run');
-    $('pull-fill').style.transform = `scaleX(${s.progress / 100})`;
-    $('pull-value').textContent = `${Math.round(s.progress)}%`;
+    gauge.fill.style.transform = `scaleX(${s.tension / 100})`;
+    gauge.pull.style.transform = `scaleX(${s.progress / 100})`;
+    setText(gauge.value, String(Math.round(s.tension)));
+    setText(gauge.pullValue, `${Math.round(s.progress)}%`);
+    gauge.el.classList.toggle('danger', s.tension >= s.p.dangerFrom);
 
-    const left = reel.dist * (1 - s.progress / 100);
+    const side = `あと ${(reel.dist * (1 - s.progress / 100)).toFixed(1)}m`;
+    if (reel.phase === s.phase) {
+        setText(guide.side, side);
+        return;
+    }
+    reel.phase = s.phase;
+    gauge.el.classList.toggle('run', s.phase === 'run');
     let title = reel.title;
     let meta = '押している間 巻く。離すと糸を引き戻される';
     if (s.phase === 'warn') {
@@ -185,7 +203,7 @@ function renderReel() {
         title = '魚が暴れている';
         meta = '離して耐える。巻くと糸が切れる';
     }
-    setGuide({ title: title, meta: meta, side: `あと ${left.toFixed(1)}m`, float: 'sunk', run: s.phase === 'run' });
+    setGuide({ title: title, meta: meta, side: side, float: 'sunk', run: s.phase === 'run' });
 }
 
 // ================== 漁師の画面 ==================
@@ -196,6 +214,7 @@ const dlg = {
     tab: 'sell',
     canTrade: false,
     qty: {},          // 魚ごとの売る数
+    buyQty: {},       // 餌ごとの買う数
     confirmAll: false,
     note: null,       // フッターの一言 { text, cls }
     rankKind: 'exp',
@@ -240,6 +259,7 @@ function openDialog(msg) {
     dlg.canTrade = !!msg.canTrade;
     dlg.tab = msg.tab || (dlg.canTrade ? 'sell' : 'record');
     dlg.qty = {};
+    dlg.buyQty = {};
     dlg.confirmAll = false;
     dlg.note = null;
     dlg.rankKind = 'exp';
@@ -249,9 +269,8 @@ function openDialog(msg) {
     $('who-place').textContent = dlg.canTrade ? d.npc.place : '';
     $('speech').textContent = speech();
     $('speech').classList.toggle('hidden', !dlg.canTrade);
-    for (const el of document.querySelectorAll('[data-tab="sell"], #nav-shop, #nav-sep')) {
-        el.classList.toggle('hidden', !dlg.canTrade);
-    }
+    document.querySelector('[data-tab="sell"]').classList.toggle('hidden', !dlg.canTrade);
+    $('nav-tools').textContent = dlg.canTrade ? '道具を買う' : '道具';
     dlg.el.classList.remove('hidden');
     renderTab();
 }
@@ -271,7 +290,7 @@ function renderTab() {
     const foot = $('c-foot');
     foot.classList.add('hidden');
     $('c-meta').textContent = '';
-    ({ sell: renderSell, market: renderMarket, ranking: renderRanking, record: renderRecord })[dlg.tab]();
+    ({ sell: renderSell, tools: renderTools, market: renderMarket, ranking: renderRanking, record: renderRecord })[dlg.tab]();
 }
 
 function byGradeThenPrice(a, b) {
@@ -345,6 +364,78 @@ function sell(item, count) {
         dlg.confirmAll = false;
         $('speech').textContent = speech();
         renderTab();
+    });
+}
+
+const BUY_STEP = 10; // 餌を買う数の刻み
+
+// 道具の効き目。グレードのひし形と倍率で並べる
+function bonusHtml(bonus) {
+    const parts = dlg.data.gradeOrder
+        .filter((g) => bonus && bonus[g] > 1)
+        .map((g) => `<span class="num">${diamond(g)}${Number(bonus[g]).toFixed(2)}</span>`);
+    return parts.length ? `<div class="row-sub bonus">${parts.join('')}</div>` : '<div class="row-sub">効き目は基本のまま</div>';
+}
+
+function toolRow(t, isBait) {
+    const locked = dlg.data.stats.level < t.level;
+    const unit = isBait ? '個' : '本';
+    const own = t.count ? `<span class="tool-own num">所持 ${fmt(t.count)}${unit}</span>` : '';
+    const max = dlg.data.shop.maxBait;
+    const q = isBait ? Math.min(dlg.buyQty[t.item] || BUY_STEP, max) : 1;
+    let action = '';
+    if (locked) {
+        action = `<div class="tool-lock right">Lv.${fmt(t.level)} から使える</div>`;
+    } else if (dlg.canTrade) {
+        const stepper = isBait ? `<div class="stepper">
+                <button type="button" class="step" data-buy-step="-${BUY_STEP}" data-item="${esc(t.item)}" aria-label="${BUY_STEP}個減らす">${ICON.minus}</button>
+                <span class="step-value num">${fmt(q)}</span>
+                <button type="button" class="step" data-buy-step="${BUY_STEP}" data-item="${esc(t.item)}" aria-label="${BUY_STEP}個増やす">${ICON.plus}</button>
+            </div>` : '<div></div>';
+        action = `${stepper}<button type="button" class="btn small" data-buy="${esc(t.item)}" data-count="${q}">買う</button>`;
+    }
+    return `<div class="row tool-row ${locked ? 'locked' : ''}">
+        <img class="row-img" src="${esc(img(t.item))}" alt="">
+        <div><div class="row-name">${esc(t.label)}${own}</div>${bonusHtml(t.bonus)}</div>
+        <div class="price num right">${fmt(t.price * q)}円</div>
+        ${action}
+    </div>`;
+}
+
+function renderTools() {
+    const d = dlg.data;
+    $('c-title').textContent = dlg.canTrade ? '道具を買う' : '道具';
+    $('c-meta').textContent = `釣りレベル Lv.${fmt(d.stats.level)}`;
+    const legend = d.gradeOrder.slice(1).map((g) => `<span>${diamond(g)}${esc(grade(g).label)}</span>`).join('');
+    $('c-body').innerHTML = `<div class="legend"><span>釣れやすさ（倍）</span>${legend}</div>
+        <section class="group">
+            <div class="group-head">竿・使った竿の効き目が出る</div>
+            <div class="rows">${d.rods.map((t) => toolRow(t, false)).join('')}</div>
+        </section>
+        <section class="group">
+            <div class="group-head">餌・持っている中で一番いいものから使う</div>
+            <div class="rows">${d.baits.map((t) => toolRow(t, true)).join('')}</div>
+        </section>`;
+    if (!dlg.canTrade) return;
+    const foot = $('c-foot');
+    foot.classList.remove('hidden');
+    const note = dlg.note ? `<div class="foot-sub ${dlg.note.cls}">${esc(dlg.note.text)}</div>` : '';
+    foot.innerHTML = `<div class="foot-text"><div class="foot-main">代金は${d.shop.account === 'bank' ? '銀行' : '現金'}から払う</div>${note}</div>`;
+}
+
+function buy(item, count) {
+    post('buy', { item: item, count: count }).then((res) => {
+        if (!res) {
+            renderTab(); // 押せなくしたボタンを戻す
+            return;
+        }
+        if (res.data) dlg.data = res.data;
+        dlg.note = res.ok
+            ? { text: `${res.label}${res.count > 1 ? ` ${fmt(res.count)}個` : ''}を ${fmt(res.total)}円で買った`, cls: 'ok' }
+            : { text: res.reason || '買えなかった', cls: 'ng' };
+        const top = $('c-body').scrollTop;
+        renderTab();
+        $('c-body').scrollTop = top;
     });
 }
 
@@ -435,15 +526,11 @@ function renderRecord() {
 $('nav').addEventListener('click', (e) => {
     const b = e.target.closest('.nav-item');
     if (!b) return;
-    if (b.dataset.action === 'shop') {
-        closeDialog(false);
-        post('openShop');
-        return;
-    }
     dlg.tab = b.dataset.tab;
     dlg.confirmAll = false;
     dlg.note = null;
     renderTab();
+    $('c-body').scrollTop = 0;
 });
 
 $('c-body').addEventListener('click', (e) => {
@@ -454,6 +541,22 @@ $('c-body').addEventListener('click', (e) => {
         const q = (dlg.qty[f.item] || f.count) + Number(step.dataset.step);
         dlg.qty[f.item] = Math.max(1, Math.min(f.count, q));
         renderTab();
+        return;
+    }
+    const buyStep = e.target.closest('[data-buy-step]');
+    if (buyStep) {
+        const item = buyStep.dataset.item;
+        const q = (dlg.buyQty[item] || BUY_STEP) + Number(buyStep.dataset.buyStep);
+        dlg.buyQty[item] = Math.max(BUY_STEP, Math.min(dlg.data.shop.maxBait, q));
+        const top = $('c-body').scrollTop;
+        renderTab();
+        $('c-body').scrollTop = top;
+        return;
+    }
+    const buyBtn = e.target.closest('[data-buy]');
+    if (buyBtn) {
+        buyBtn.disabled = true;
+        buy(buyBtn.dataset.buy, Number(buyBtn.dataset.count));
         return;
     }
     const sellBtn = e.target.closest('[data-sell]');
@@ -514,7 +617,8 @@ applyScale();
 
 window.addEventListener('message', (e) => {
     const m = e.data || {};
-    if (m.scale && typeof m.scale === 'object') {
+    // 大きさは毎回届くので、変わったときだけ計算し直す
+    if (m.scale && (m.scale.guide !== uiScale.guide || m.scale.dialog !== uiScale.dialog)) {
         uiScale = m.scale;
         applyScale();
     }
@@ -535,6 +639,7 @@ window.addEventListener('message', (e) => {
 const Preview = {
     post(name, data) {
         if (name === 'sell') return { ok: true, sold: data.count || 12, total: 8400, data: Preview.data() };
+        if (name === 'buy') return { ok: true, label: '釣り餌', count: data.count, total: 400, data: Preview.data() };
         return {};
     },
     data() {
@@ -543,6 +648,7 @@ const Preview = {
             rare: { label: 'レア', color: '#3f8cff' }, epic: { label: 'エピック', color: '#a86bf5' }, legendary: { label: 'レジェンド', color: '#f4b52e' },
         };
         const F = (item, label, g, habitat, min, max, price, diff, count) => ({ item, label, grade: g, habitat, min, max, price, diff, count });
+        const T = (item, label, level, price, bonus, count) => ({ item, label, level, price, bonus, count });
         return {
             imageBase: '../install/images/',
             npc: { name: '漁師', place: 'デル・ペロ桟橋' },
@@ -550,14 +656,61 @@ const Preview = {
             gradeOrder: ['common', 'uncommon', 'rare', 'epic', 'legendary'],
             interval: 20, nextIn: 734, rankingSize: 10,
             fish: [
-                F('fish_aji', 'アジ', 'common', 'sea', 200, 320, 248, 12, 5), F('fish_iwashi', 'イワシ', 'common', 'sea', 150, 260, 171, -9, 3),
-                F('fish_funa', 'フナ', 'common', 'fresh', 180, 300, 236, 0, 0), F('fish_saba', 'サバ', 'uncommon', 'sea', 380, 600, 562, 41, 2),
-                F('fish_kasago', 'カサゴ', 'uncommon', 'sea', 500, 800, 611, -18, 0), F('fish_bass', 'ブラックバス', 'uncommon', 'fresh', 450, 700, 590, 7, 0),
-                F('fish_kurodai', 'クロダイ', 'rare', 'sea', 1000, 1600, 1288, 22, 1), F('fish_suzuki', 'スズキ', 'rare', 'any', 1100, 1800, 1430, -38, 0),
-                F('fish_nijimasu', 'ニジマス', 'rare', 'fresh', 900, 1500, 1012, 0, 0), F('fish_hirame', 'ヒラメ', 'epic', 'sea', 2800, 4400, 3570, 0, 1),
-                F('fish_itou', 'イトウ', 'epic', 'fresh', 3200, 5000, 4120, 96, 0), F('fish_maguro', 'クロマグロ', 'legendary', 'sea', 12000, 20000, 16240, -580, 0),
-                F('fish_kingoi', '黄金ゴイ', 'legendary', 'fresh', 15000, 25000, 19820, 410, 0),
+                F('fish_aji', 'アジ', 'common', 'sea', 210, 290, 242, 12, 5),
+                F('fish_iwashi', 'イワシ', 'common', 'sea', 180, 240, 192, -9, 3),
+                F('fish_katakuchi', 'カタクチイワシ', 'common', 'sea', 160, 220, 199, 0, 0),
+                F('fish_funa', 'フナ', 'common', 'fresh', 180, 240, 228, 31, 0),
+                F('fish_bluegill', 'ブルーギル', 'common', 'fresh', 160, 220, 181, -18, 0),
+                F('fish_ugui', 'ウグイ', 'common', 'fresh', 180, 250, 215, 7, 0),
+                F('fish_zarigani', 'ザリガニ', 'common', 'fresh', 220, 300, 292, 0, 0),
+                F('fish_saba', 'サバ', 'uncommon', 'sea', 230, 310, 262, 12, 2),
+                F('fish_kasago', 'カサゴ', 'uncommon', 'sea', 290, 390, 310, -9, 0),
+                F('fish_tara', 'タラ', 'uncommon', 'sea', 270, 370, 335, 0, 0),
+                F('fish_ika', 'スルメイカ', 'uncommon', 'sea', 260, 340, 324, 31, 0),
+                F('fish_kani', 'カニ', 'uncommon', 'sea', 320, 440, 362, -18, 0),
+                F('fish_bass', 'ブラックバス', 'uncommon', 'fresh', 260, 360, 310, 7, 0),
+                F('fish_ayu', 'アユ', 'uncommon', 'fresh', 290, 390, 380, 0, 0),
+                F('fish_koi', 'コイ', 'uncommon', 'fresh', 250, 330, 282, 12, 0),
+                F('fish_namazu', 'ナマズ', 'uncommon', 'fresh', 290, 390, 310, -9, 0),
+                F('fish_kurodai', 'クロダイ', 'rare', 'sea', 430, 570, 521, 0, 1),
+                F('fish_madai', 'マダイ', 'rare', 'sea', 530, 710, 674, 31, 0),
+                F('fish_fugu', 'トラフグ', 'rare', 'sea', 570, 770, 640, -18, 0),
+                F('fish_shiira', 'シイラ', 'rare', 'sea', 420, 560, 490, 7, 0),
+                F('fish_lobster', 'ロブスター', 'rare', 'sea', 520, 700, 682, 0, 0),
+                F('fish_suzuki', 'スズキ', 'rare', 'any', 420, 560, 476, 12, 0),
+                F('fish_sake', 'サケ', 'rare', 'any', 440, 600, 472, -9, 0),
+                F('fish_nijimasu', 'ニジマス', 'rare', 'fresh', 410, 550, 501, 0, 0),
+                F('fish_unagi', 'ウナギ', 'rare', 'fresh', 590, 790, 750, 31, 0),
+                F('fish_nishikigoi', 'ニシキゴイ', 'rare', 'fresh', 560, 760, 630, -18, 0),
+                F('fish_pike', 'カワカマス', 'rare', 'fresh', 450, 610, 530, 7, 0),
+                F('fish_benizake', 'ベニザケ', 'rare', 'fresh', 460, 620, 604, 0, 0),
+                F('fish_hirame', 'ヒラメ', 'epic', 'sea', 850, 1130, 962, 12, 1),
+                F('fish_blobfish', 'ニュウドウカジカ', 'epic', 'sea', 770, 1030, 822, -9, 0),
+                F('fish_mekajiki', 'メカジキ', 'epic', 'sea', 1030, 1410, 1277, 0, 0),
+                F('fish_itou', 'イトウ', 'epic', 'fresh', 890, 1190, 1130, 31, 0),
+                F('fish_sturgeon', 'チョウザメ', 'epic', 'fresh', 940, 1280, 1059, -18, 0),
+                F('fish_redtail', 'レッドテールキャット', 'epic', 'fresh', 810, 1090, 950, 7, 0),
+                F('fish_maguro', 'クロマグロ', 'legendary', 'sea', 4200, 5700, 5550, 0, 0),
+                F('fish_kajiki', 'クロカジキ', 'legendary', 'sea', 3300, 4400, 3740, 12, 0),
+                F('fish_shark', 'ホホジロザメ', 'legendary', 'sea', 3300, 4400, 3520, -9, 0),
+                F('fish_kingoi', '黄金ゴイ', 'legendary', 'fresh', 4200, 5700, 5175, 0, 0),
+                F('fish_goldentrout', 'ゴールデントラウト', 'legendary', 'fresh', 3000, 3900, 3720, 31, 0),
             ],
+            rods: [
+                T('fishing_rod', '釣り竿', 1, 15000, {}, 1),
+                T('fishing_rod_glass', 'グラスロッド', 5, 25000, { uncommon: 1.15, rare: 1.25, epic: 1.2, legendary: 1.1 }, 0),
+                T('fishing_rod_carbon', 'カーボンロッド', 10, 45000, { uncommon: 1.25, rare: 1.5, epic: 1.5, legendary: 1.3 }, 0),
+                T('fishing_rod_pro', '競技用ロッド', 18, 70000, { uncommon: 1.35, rare: 1.8, epic: 1.9, legendary: 1.5 }, 1),
+                T('fishing_rod_master', 'マスターロッド', 25, 100000, { uncommon: 1.4, rare: 2.0, epic: 2.1, legendary: 1.6 }, 0),
+            ],
+            baits: [
+                T('fishing_bait', '釣り餌', 1, 40, {}, 24),
+                T('fishing_bait_shrimp', 'エビ', 5, 42, { uncommon: 1.1, rare: 1.2, epic: 1.15, legendary: 1.1 }, 0),
+                T('fishing_bait_squid', 'イカの短冊', 10, 46, { uncommon: 1.15, rare: 1.35, epic: 1.35, legendary: 1.2 }, 0),
+                T('fishing_bait_minnow', 'ミノー', 18, 50, { uncommon: 1.2, rare: 1.5, epic: 1.6, legendary: 1.35 }, 60),
+                T('fishing_bait_jig', 'メタルジグ', 25, 55, { uncommon: 1.25, rare: 1.65, epic: 1.8, legendary: 1.45 }, 0),
+            ],
+            shop: { account: 'bank', maxBait: 100 },
             stats: { name: '太郎 釣田', level: 24, into: 312, need: 780, exp: 18240, caught: 1622, legendary: 4,
                 species: { fish_aji: 512, fish_iwashi: 388, fish_funa: 140, fish_saba: 201, fish_kasago: 96, fish_bass: 77, fish_kurodai: 61, fish_suzuki: 88, fish_hirame: 31, fish_maguro: 4 } },
             ranking: {
@@ -578,7 +731,7 @@ const Preview = {
         applyScale();
         const reelParams = { pull: 74, speed: 13, every: [2.2, 3.6], runFor: [1.2, 2.0], timeLimitMs: 25000, minMs: 2500, startProgress: 20,
             holdTension: 62, restTension: 18, response: 1.6, dangerFrom: 85, warnMs: 600, slipCalm: 4, slipRun: 3, runReel: 0.25 };
-        if (view === 'wait') showWait({ state: 'wait', habitat: 'sea', bait: 12 });
+        if (view === 'wait') showWait({ state: 'wait', habitat: 'sea', bait: 12, baitLabel: 'イカの短冊' });
         if (view === 'reel' || view === 'run') {
             startReel({ params: reelParams, strong: true, distance: 12 });
             stopReel();
@@ -592,7 +745,7 @@ const Preview = {
         }
         if (view === 'caught') showResult({ caught: true, fish: { label: 'クロダイ', gradeLabel: 'レア', color: '#3f8cff', image: '../install/images/fish_kurodai.png' }, exp: 30, level: 13, into: 22, need: 450, leveledUp: true });
         if (view === 'fail') showResult({ caught: false, reason: '糸が切れて、クロマグロに逃げられた' });
-        if (['sell', 'market', 'ranking', 'record', 'confirm'].includes(view)) {
+        if (['sell', 'tools', 'market', 'ranking', 'record', 'confirm'].includes(view)) {
             openDialog({ tab: view === 'confirm' ? 'sell' : view, canTrade: true, data: Preview.data() });
             if (view === 'confirm') { dlg.confirmAll = true; renderTab(); }
         }

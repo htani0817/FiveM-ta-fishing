@@ -4,7 +4,7 @@ game 'gta5'
 name 'ta-fishing'
 description 'Fishing with levels, five fish grades, a fisherman NPC shop, a fluctuating fish market and rankings'
 author 'Tani'
-version '2.0.0'
+version '3.0.0'
 
 ui_page 'html/index.html'
 

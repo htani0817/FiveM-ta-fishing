@@ -2,6 +2,7 @@
 -- 水辺を探す、アニメと竿、釣りの最中のガイドと糸の張りのミニゲーム（NUI）、漁師 NPC と漁師の画面（NUI）を受け持つ
 
 local fishing = false   -- 釣りの最中か
+local rodItem = nil     -- 使っている竿のアイテム名
 local cancelled = false -- やめるが押されたか
 local rodObj = nil
 local reelResult = nil  -- ミニゲームの結果（NUI から届く）
@@ -67,9 +68,9 @@ end
 
 -- 釣りの最中に続けてよいか（死亡・乗車・泳ぎ・ラグドールでやめる）
 local function canContinue()
+    if cancelled then return false end
     local ped = cache.ped
-    return not cancelled
-        and not IsEntityDead(ped)
+    return not IsEntityDead(ped)
         and not IsPedInAnyVehicle(ped, false)
         and not IsPedSwimming(ped)
         and not IsPedRagdoll(ped)
@@ -122,19 +123,27 @@ local function reelFight(res, distance)
     reelResult = nil
     nui('reel', { params = res.reel, strong = res.strong, distance = distance })
     local down = false
-    local deadline = GetGameTimer() + Config.Reel.timeLimitMs + 3000
+    local now = GetGameTimer()
+    local deadline, checkAt = now + Config.Reel.timeLimitMs + 3000, 0
     while not reelResult do
-        if not canContinue() then
+        now = GetGameTimer()
+        -- 毎フレーム見るのは X キーとボタンだけ。死亡や転倒は0.1秒ごとに確かめる
+        local stop = cancelled
+        if not stop and now >= checkAt then
+            checkAt = now + 100
+            stop = not canContinue()
+        end
+        if stop then
             nui('reelStop')
             return false, 'cancel'
         end
-        if GetGameTimer() > deadline then
+        if now > deadline then
             nui('reelStop')
             return false, 'timeout'
         end
-        local now = IsDisabledControlPressed(0, 24) or IsDisabledControlPressed(0, 22)
-        if now ~= down then
-            down = now
+        local pressed = IsDisabledControlPressed(0, 24) or IsDisabledControlPressed(0, 22)
+        if pressed ~= down then
+            down = pressed
             nui('reelInput', { down = down })
         end
         Wait(0)
@@ -145,21 +154,22 @@ end
 -- ================== 釣り ==================
 
 -- 1回分（投げる → 待つ → アタリ → 引き上げ）
+-- water は見つけてある水面の座標（省くと探し直す）
 -- 戻り値: 続けて投げてよいか, 結果（釣果か逃げられた）をガイドに出したか
-local function fishOnce()
-    local water = findWater()
+local function fishOnce(water)
+    water = water or findWater()
     if not water then
         notify('近くに水辺がありません。水辺を向いて竿を使ってください。', 'warning')
         return false
     end
 
-    local res = lib.callback.await('ta-fishing:cast', false, { x = water.x, y = water.y, z = water.z })
+    local res = lib.callback.await('ta-fishing:cast', false, { x = water.x, y = water.y, z = water.z }, rodItem)
     if not res or not res.ok then
         if res and res.reason then notify(res.reason, res.noBait and 'warning' or 'error') end
         return false
     end
 
-    nui('guide', { state = 'wait', habitat = res.habitat, bait = res.bait })
+    nui('guide', { state = 'wait', habitat = res.habitat, bait = res.bait.count, baitLabel = res.bait.label })
 
     if not waitFor(res.wait) then
         lib.callback.await('ta-fishing:cancel', false)
@@ -183,8 +193,8 @@ local function fishOnce()
         return false
     end
 
-    local more = Config.AutoRecast and res.bait > 0
-    if res.bait <= 0 then
+    local more = Config.AutoRecast and res.baitTotal > 0
+    if res.baitTotal <= 0 then
         notify('餌がなくなった。漁師から買えます。', 'warning')
     end
     if result.caught then
@@ -197,6 +207,9 @@ local function fishOnce()
         })
         if result.leveledUp then
             PlaySoundFrontend(-1, 'RANK_UP', 'HUD_AWARDS', true)
+            if result.unlocked and #result.unlocked > 0 then
+                notify(('%sを漁師から買えるようになりました'):format(table.concat(result.unlocked, 'と')), 'success', 8000)
+            end
         end
     else
         PlaySoundFrontend(-1, 'LOSER', 'HUD_AWARDS', true)
@@ -206,7 +219,8 @@ local function fishOnce()
     return more and canContinue(), true
 end
 
-local function startFishing()
+-- item は使った竿のアイテム名（ox_inventory から届く）
+local function startFishing(item)
     if fishing then
         cancelled = true
         return
@@ -217,12 +231,13 @@ local function startFishing()
         notify('今は釣りができません', 'error')
         return
     end
-    if not findWater() then
+    local water = findWater()
+    if not water then
         notify('近くに水辺がありません。水辺を向いて竿を使ってください。', 'warning')
         return
     end
 
-    fishing, cancelled = true, false
+    fishing, cancelled, rodItem = true, false, item
     controlLoop()
     attachRod()
     playIdle()
@@ -232,7 +247,8 @@ local function startFishing()
     local shownResult = false
     while true do
         local again
-        again, shownResult = fishOnce()
+        again, shownResult = fishOnce(water)
+        water = nil -- 2回目からは、その時の向きで探し直す
         if not again then break end
         -- 結果を見せる間（投げ直しの間隔より短くはしない）
         if not waitFor(math.max(Config.ResultShowMs, Config.CastCooldownMs + 200)) then break end
@@ -255,9 +271,11 @@ local function startFishing()
 end
 
 -- ox_inventory の items.lua で client = { event = 'ta-fishing:useRod' } を指定する
-AddEventHandler('ta-fishing:useRod', function()
+-- 第2引数にスロットの情報（name・slot・metadata）が届くので、どの竿を使ったかが分かる
+AddEventHandler('ta-fishing:useRod', function(_, slot)
+    local item = type(slot) == 'table' and slot.name or Config.Rods[1].item
     -- ox_inventory の処理を待たせないよう、別スレッドで動かす
-    CreateThread(startFishing)
+    CreateThread(function() startFishing(item) end)
 end)
 
 -- ================== 漁師の画面（NUI） ==================
@@ -267,7 +285,7 @@ local function setDialog(open)
     SetNuiFocus(open, open)
 end
 
--- canTrade: 漁師の前で開いたか（売る・道具を買うを出す）。コマンドから開いたときは見るだけ
+-- canTrade: 漁師の前で開いたか（売る・買うを出す）。コマンドから開いたときは見るだけ
 local function openDialog(tab, canTrade)
     if dialogOpen or fishing then return end
     local data = lib.callback.await('ta-fishing:board', false)
@@ -282,35 +300,29 @@ RegisterNUICallback('close', function(_, cb)
     cb({})
 end)
 
-RegisterNUICallback('openShop', function(_, cb)
-    setDialog(false)
-    cb({})
-    exports.ox_inventory:openInventory('shop', { type = Config.Shop.id })
-end)
+-- 売り買いの結果を NUI に返す。最新の画面データ（res.data）はサーバーが付けてくる
+local function reply(res, cb)
+    res = res or { ok = false }
+    if res.data then res.data.imageBase = IMAGE_BASE end
+    cb(res)
+end
 
 -- data: { item, count } か { all = true }
 RegisterNUICallback('sell', function(data, cb)
     data = type(data) == 'table' and data or {}
     local item = (not data.all) and data.item or nil
-    local res = lib.callback.await('ta-fishing:sell', false, item, data.count) or { ok = false }
-    local board = lib.callback.await('ta-fishing:board', false)
-    if board then
-        board.imageBase = IMAGE_BASE
-        res.data = board
-    end
-    cb(res)
+    reply(lib.callback.await('ta-fishing:sell', false, item, data.count), cb)
 end)
 
--- どこからでも見られるコマンド（売る・道具を買うは出さない）
+-- data: { item, count }
+RegisterNUICallback('buy', function(data, cb)
+    data = type(data) == 'table' and data or {}
+    reply(lib.callback.await('ta-fishing:buy', false, data.item, data.count), cb)
+end)
+
+-- どこからでも見られるコマンド（売る・買うは出さない）
 RegisterCommand('fishstats', function() openDialog('record', false) end, false)
 RegisterCommand('fishrank', function() openDialog('ranking', false) end, false)
-
-AddEventHandler('onResourceStop', function(name)
-    if name ~= GetCurrentResourceName() then return end
-    if rodObj and DoesEntityExist(rodObj) then DeleteEntity(rodObj) end
-    if fishing then ClearPedTasks(cache.ped) end
-    if dialogOpen then SetNuiFocus(false, false) end
-end)
 
 -- ================== 漁師 NPC ==================
 
@@ -376,5 +388,9 @@ CreateThread(function()
 end)
 
 AddEventHandler('onResourceStop', function(name)
-    if name == GetCurrentResourceName() then despawnNpc() end
+    if name ~= GetCurrentResourceName() then return end
+    if rodObj and DoesEntityExist(rodObj) then DeleteEntity(rodObj) end
+    if fishing then ClearPedTasks(cache.ped) end
+    if dialogOpen then SetNuiFocus(false, false) end
+    despawnNpc()
 end)

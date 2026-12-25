@@ -4,10 +4,30 @@ Config = {}
 -- デバッグログ（true にすると client / server で詳細ログを出す）
 Config.Debug = false
 
--- ================== アイテム ==================
+-- ================== 道具（竿と餌） ==================
+-- 下に行くほど上の段階。釣りレベルが level に届くと、漁師から買えて使えるようになる
+-- item  : ox_inventory のアイテム名
+-- price : 漁師の店での値段（円）
+-- bonus : グレードの重みに掛ける倍率。竿と餌の倍率は両方掛かる（1.0 のものは書かない）
+-- 倍率か値段を変えたら tests/test-income.lua で収入を確かめる
 
-Config.RodItem = 'fishing_rod'   -- 釣り竿（使うと釣りを始める。減らない）
-Config.BaitItem = 'fishing_bait' -- 釣り餌（1回投げるごとに1個減る）
+-- 竿（使うと釣りを始める。減らない。使った竿の bonus が効く）
+Config.Rods = {
+    { item = 'fishing_rod',         label = '釣り竿',         level = 1,  price = 15000,  bonus = {} },
+    { item = 'fishing_rod_glass',   label = 'グラスロッド',   level = 5,  price = 25000,  bonus = { uncommon = 1.15, rare = 1.25, epic = 1.2, legendary = 1.1 } },
+    { item = 'fishing_rod_carbon',  label = 'カーボンロッド', level = 10, price = 45000,  bonus = { uncommon = 1.25, rare = 1.5,  epic = 1.5, legendary = 1.3 } },
+    { item = 'fishing_rod_pro',     label = '競技用ロッド',   level = 18, price = 70000,  bonus = { uncommon = 1.35, rare = 1.8,  epic = 1.9, legendary = 1.5 } },
+    { item = 'fishing_rod_master',  label = 'マスターロッド', level = 25, price = 100000, bonus = { uncommon = 1.4,  rare = 2.0,  epic = 2.1, legendary = 1.6 } },
+}
+
+-- 餌（1回投げるごとに1個減る。手持ちのうち、釣りレベルで使える一番上のものを自動で使う）
+Config.Baits = {
+    { item = 'fishing_bait',        label = '釣り餌',         level = 1,  price = 40, bonus = {} },
+    { item = 'fishing_bait_shrimp', label = 'エビ',           level = 5,  price = 42, bonus = { uncommon = 1.1,  rare = 1.2,  epic = 1.15, legendary = 1.1 } },
+    { item = 'fishing_bait_squid',  label = 'イカの短冊',     level = 10, price = 46, bonus = { uncommon = 1.15, rare = 1.35, epic = 1.35, legendary = 1.2 } },
+    { item = 'fishing_bait_minnow', label = 'ミノー',         level = 18, price = 50, bonus = { uncommon = 1.2,  rare = 1.5,  epic = 1.6,  legendary = 1.35 } },
+    { item = 'fishing_bait_jig',    label = 'メタルジグ',     level = 25, price = 55, bonus = { uncommon = 1.25, rare = 1.65, epic = 1.8,  legendary = 1.45 } },
+}
 
 -- ================== 漁師 NPC ==================
 
@@ -22,15 +42,10 @@ Config.Npc = {
     blip = { sprite = 68, color = 3, scale = 0.8, label = '漁師' },
 }
 
--- 漁師の店（ox_inventory のショップ。値段は円）
+-- 漁師の店。品と値段は上の Config.Rods と Config.Baits
 Config.Shop = {
-    id = 'ta_fishing',
-    label = '漁師の店',
-    useBank = true, -- 銀行払い（このサーバーの ox_inventory 改修 useBank を使う。改修が無い環境では現金払いになる）
-    items = {
-        { name = 'fishing_rod', price = 15000 },
-        { name = 'fishing_bait', price = 40 },
-    },
+    account = 'bank', -- 支払い元（'bank' か 'cash'）
+    maxBait = 100,    -- 1回に買える餌の数
 }
 
 -- 売上の受け取り先（'cash' か 'bank'）
@@ -80,14 +95,14 @@ Config.UiScale = {
     dialog = 1.0, -- 漁師の画面
 }
 
--- 天候（Renewed-Weathersync の GlobalState.weather.weather）
+-- 天候（天候のスクリプトが入れる GlobalState.weather.weather を読む。無ければ天候の影響なし）
 Config.Weather = {
-    waitMultiplier = { RAIN = 0.75, CLEARING = 0.9 }, -- 待ち時間の倍率
+    waitMultiplier = { RAIN = 0.85, CLEARING = 0.95 }, -- 待ち時間の倍率
     blocked = { THUNDER = true },                     -- 釣りができない天候
 }
 
 -- 夜（GlobalState.isNight）はグレードの重みを掛ける
-Config.NightBonus = { rare = 1.2, epic = 1.3, legendary = 1.5 }
+Config.NightBonus = { rare = 1.1, epic = 1.15, legendary = 1.2 }
 
 -- アニメと竿の prop
 Config.Anim = {
@@ -148,24 +163,57 @@ Config.Grades = {
 -- ================== 魚 ==================
 -- habitat : 'sea'（海）/ 'fresh'（淡水）/ 'any'（どちらでも）
 -- price   : 相場が動く範囲（円）。この範囲の中で時間と売れ行きで変わる
+-- 値段は、一番稼げる条件でも他のジョブを下回るように決めている（tests/test-income.lua で確かめる）
 Config.Fish = {
-    { item = 'fish_aji',      label = 'アジ',         grade = 'common',    habitat = 'sea',   price = { min = 200,   max = 320 } },
-    { item = 'fish_iwashi',   label = 'イワシ',       grade = 'common',    habitat = 'sea',   price = { min = 150,   max = 260 } },
-    { item = 'fish_funa',     label = 'フナ',         grade = 'common',    habitat = 'fresh', price = { min = 180,   max = 300 } },
-    { item = 'fish_saba',     label = 'サバ',         grade = 'uncommon',  habitat = 'sea',   price = { min = 380,   max = 600 } },
-    { item = 'fish_kasago',   label = 'カサゴ',       grade = 'uncommon',  habitat = 'sea',   price = { min = 500,   max = 800 } },
-    { item = 'fish_bass',     label = 'ブラックバス', grade = 'uncommon',  habitat = 'fresh', price = { min = 450,   max = 700 } },
-    { item = 'fish_kurodai',  label = 'クロダイ',     grade = 'rare',      habitat = 'sea',   price = { min = 1000,  max = 1600 } },
-    { item = 'fish_suzuki',   label = 'スズキ',       grade = 'rare',      habitat = 'any',   price = { min = 1100,  max = 1800 } },
-    { item = 'fish_nijimasu', label = 'ニジマス',     grade = 'rare',      habitat = 'fresh', price = { min = 900,   max = 1500 } },
-    { item = 'fish_hirame',   label = 'ヒラメ',       grade = 'epic',      habitat = 'sea',   price = { min = 2800,  max = 4400 } },
-    { item = 'fish_itou',     label = 'イトウ',       grade = 'epic',      habitat = 'fresh', price = { min = 3200,  max = 5000 } },
-    { item = 'fish_maguro',   label = 'クロマグロ',   grade = 'legendary', habitat = 'sea',   price = { min = 12000, max = 20000 } },
-    { item = 'fish_kingoi',   label = '黄金ゴイ',     grade = 'legendary', habitat = 'fresh', price = { min = 15000, max = 25000 } },
+    -- コモン
+    { item = 'fish_aji',         label = 'アジ',                 grade = 'common',    habitat = 'sea',   price = { min = 210,  max = 290  } },
+    { item = 'fish_iwashi',      label = 'イワシ',               grade = 'common',    habitat = 'sea',   price = { min = 180,  max = 240  } },
+    { item = 'fish_katakuchi',   label = 'カタクチイワシ',       grade = 'common',    habitat = 'sea',   price = { min = 160,  max = 220  } },
+    { item = 'fish_funa',        label = 'フナ',                 grade = 'common',    habitat = 'fresh', price = { min = 180,  max = 240  } },
+    { item = 'fish_bluegill',    label = 'ブルーギル',           grade = 'common',    habitat = 'fresh', price = { min = 160,  max = 220  } },
+    { item = 'fish_ugui',        label = 'ウグイ',               grade = 'common',    habitat = 'fresh', price = { min = 180,  max = 250  } },
+    { item = 'fish_zarigani',    label = 'ザリガニ',             grade = 'common',    habitat = 'fresh', price = { min = 220,  max = 300  } },
+    -- アンコモン
+    { item = 'fish_saba',        label = 'サバ',                 grade = 'uncommon',  habitat = 'sea',   price = { min = 230,  max = 310  } },
+    { item = 'fish_kasago',      label = 'カサゴ',               grade = 'uncommon',  habitat = 'sea',   price = { min = 290,  max = 390  } },
+    { item = 'fish_tara',        label = 'タラ',                 grade = 'uncommon',  habitat = 'sea',   price = { min = 270,  max = 370  } },
+    { item = 'fish_ika',         label = 'スルメイカ',           grade = 'uncommon',  habitat = 'sea',   price = { min = 260,  max = 340  } },
+    { item = 'fish_kani',        label = 'カニ',                 grade = 'uncommon',  habitat = 'sea',   price = { min = 320,  max = 440  } },
+    { item = 'fish_bass',        label = 'ブラックバス',         grade = 'uncommon',  habitat = 'fresh', price = { min = 260,  max = 360  } },
+    { item = 'fish_ayu',         label = 'アユ',                 grade = 'uncommon',  habitat = 'fresh', price = { min = 290,  max = 390  } },
+    { item = 'fish_koi',         label = 'コイ',                 grade = 'uncommon',  habitat = 'fresh', price = { min = 250,  max = 330  } },
+    { item = 'fish_namazu',      label = 'ナマズ',               grade = 'uncommon',  habitat = 'fresh', price = { min = 290,  max = 390  } },
+    -- レア
+    { item = 'fish_kurodai',     label = 'クロダイ',             grade = 'rare',      habitat = 'sea',   price = { min = 430,  max = 570  } },
+    { item = 'fish_madai',       label = 'マダイ',               grade = 'rare',      habitat = 'sea',   price = { min = 530,  max = 710  } },
+    { item = 'fish_fugu',        label = 'トラフグ',             grade = 'rare',      habitat = 'sea',   price = { min = 570,  max = 770  } },
+    { item = 'fish_shiira',      label = 'シイラ',               grade = 'rare',      habitat = 'sea',   price = { min = 420,  max = 560  } },
+    { item = 'fish_lobster',     label = 'ロブスター',           grade = 'rare',      habitat = 'sea',   price = { min = 520,  max = 700  } },
+    { item = 'fish_suzuki',      label = 'スズキ',               grade = 'rare',      habitat = 'any',   price = { min = 420,  max = 560  } },
+    { item = 'fish_sake',        label = 'サケ',                 grade = 'rare',      habitat = 'any',   price = { min = 440,  max = 600  } },
+    { item = 'fish_nijimasu',    label = 'ニジマス',             grade = 'rare',      habitat = 'fresh', price = { min = 410,  max = 550  } },
+    { item = 'fish_unagi',       label = 'ウナギ',               grade = 'rare',      habitat = 'fresh', price = { min = 590,  max = 790  } },
+    { item = 'fish_nishikigoi',  label = 'ニシキゴイ',           grade = 'rare',      habitat = 'fresh', price = { min = 560,  max = 760  } },
+    { item = 'fish_pike',        label = 'カワカマス',           grade = 'rare',      habitat = 'fresh', price = { min = 450,  max = 610  } },
+    { item = 'fish_benizake',    label = 'ベニザケ',             grade = 'rare',      habitat = 'fresh', price = { min = 460,  max = 620  } },
+    -- エピック
+    { item = 'fish_hirame',      label = 'ヒラメ',               grade = 'epic',      habitat = 'sea',   price = { min = 850,  max = 1130 } },
+    { item = 'fish_blobfish',    label = 'ニュウドウカジカ',     grade = 'epic',      habitat = 'sea',   price = { min = 770,  max = 1030 } },
+    { item = 'fish_mekajiki',    label = 'メカジキ',             grade = 'epic',      habitat = 'sea',   price = { min = 1030, max = 1410 } },
+    { item = 'fish_itou',        label = 'イトウ',               grade = 'epic',      habitat = 'fresh', price = { min = 890,  max = 1190 } },
+    { item = 'fish_sturgeon',    label = 'チョウザメ',           grade = 'epic',      habitat = 'fresh', price = { min = 940,  max = 1280 } },
+    { item = 'fish_redtail',     label = 'レッドテールキャット', grade = 'epic',      habitat = 'fresh', price = { min = 810,  max = 1090 } },
+    -- レジェンド
+    { item = 'fish_maguro',      label = 'クロマグロ',           grade = 'legendary', habitat = 'sea',   price = { min = 4200, max = 5700 } },
+    { item = 'fish_kajiki',      label = 'クロカジキ',           grade = 'legendary', habitat = 'sea',   price = { min = 3300, max = 4400 } },
+    { item = 'fish_shark',       label = 'ホホジロザメ',         grade = 'legendary', habitat = 'sea',   price = { min = 3300, max = 4400 } },
+    { item = 'fish_kingoi',      label = '黄金ゴイ',             grade = 'legendary', habitat = 'fresh', price = { min = 4200, max = 5700 } },
+    { item = 'fish_goldentrout', label = 'ゴールデントラウト',   grade = 'legendary', habitat = 'fresh', price = { min = 3000, max = 3900 } },
 }
 
 -- ================== 相場 ==================
 Config.Market = {
+    priceCap = 299999,    -- 1匹の値段の上限（円）。Config.Fish にこれより高い値を書いても、ここで止まる
     intervalMinutes = 20, -- 相場を動かす間隔
     swing = 0.08,         -- 1回で動く幅（範囲の中央値に対する割合、±）
     revert = 0.15,        -- 1回ごとに中央値へ戻る強さ（0〜1）
